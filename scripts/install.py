@@ -29,11 +29,19 @@ def install(home,source,upgrade_from=None):
         if not isinstance(hooks.get('hooks'),dict): raise ValueError('invalid existing hooks')
         ap=home/'AGENTS.md'; agent_old=ap.read_bytes() if ap.exists() else None
         text=agent_old.decode() if agent_old is not None else ''
-        if '<!-- continuity-keeper-2:begin -->' in text and RULE.strip() not in text: raise ValueError('Existing continuity rules differ; review before merging')
-        if '<!-- continuity-quota-guard:begin -->' in text and QUOTA_RULE.strip() not in text and PAUSED_QUOTA_RULE.strip() not in text:
-            if not upgrade_from or text.count(PREVIOUS_QUOTA_RULE.strip()) != 1:
+        # Match CRLF and LF rules without rewriting unrelated user text.
+        normalized = text.replace('\r\n', '\n')
+        if '<!-- continuity-keeper-2:begin -->' in text and RULE.strip() not in normalized: raise ValueError('Existing continuity rules differ; review before merging')
+        if '<!-- continuity-quota-guard:begin -->' in text and QUOTA_RULE.strip() not in normalized and PAUSED_QUOTA_RULE.strip() not in normalized:
+            if not upgrade_from or normalized.count(PREVIOUS_QUOTA_RULE.strip()) != 1:
                 raise ValueError('Existing quota rules differ; review before merge')
-            text = text.replace(PREVIOUS_QUOTA_RULE.strip(), QUOTA_RULE.strip(), 1)
+            previous = PREVIOUS_QUOTA_RULE.strip()
+            newline = '\n' if previous in text else '\r\n'
+            old_block = previous.replace('\n', newline)
+            if old_block not in text:
+                raise ValueError('Mixed line endings in existing quota rule; review before merge')
+            text = text.replace(old_block, QUOTA_RULE.strip().replace('\n', newline), 1)
+            normalized = text.replace('\r\n', '\n')
         for p in [hp,ap,dest,home/'skills']:
             if p.is_symlink(): raise ValueError('Refusing symlink '+str(p))
         if dest.exists():
@@ -70,8 +78,8 @@ def install(home,source,upgrade_from=None):
                 if replacing: os.rename(backup/'skill',dest)
                 raise
         atomic(hp,encoded(hooks))
-        if RULE.strip() not in text: text=(text.rstrip()+'\n\n'+RULE).lstrip()
-        if QUOTA_RULE.strip() not in text and PAUSED_QUOTA_RULE.strip() not in text: text=text.rstrip()+'\n\n'+QUOTA_RULE
+        if RULE.strip() not in normalized: text=(text.rstrip()+'\n\n'+RULE).lstrip()
+        if QUOTA_RULE.strip() not in normalized and PAUSED_QUOTA_RULE.strip() not in normalized: text=text.rstrip()+'\n\n'+QUOTA_RULE
         atomic(ap,text.encode())
         return {'skill':str(dest),'hooks':str(hp),'rules':str(ap),'backup':str(backup),'trust':'Review exact definitions using /hooks in a fresh Codex session; trust not forged','python':sys.executable}
 if __name__=='__main__':

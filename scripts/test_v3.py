@@ -162,6 +162,15 @@ class V3Tests(unittest.TestCase):
             self.assertIn(middle+'.json',plan['protected'])
             self.assertNotIn(middle+'.json',plan['remove_manifests'])
 
+    def test_crlf_rules_preserved_byte_for_byte(self):
+        from install import install, RULE, PAUSED_QUOTA_RULE
+        home = Path(self.tmp.name)/'win-home'
+        home.mkdir()
+        raw = ('custom\n'+RULE+PAUSED_QUOTA_RULE).replace('\n','\r\n').encode()
+        (home/'AGENTS.md').write_bytes(raw)
+        install(home,Path(keeper.__file__).resolve().parents[1])
+        self.assertEqual((home/'AGENTS.md').read_bytes(), raw)
+
     def test_paused_rule_survives_install(self):
         from install import install, PAUSED_QUOTA_RULE
         home = Path(self.tmp.name)/'paused-home'
