@@ -81,6 +81,10 @@ def indirect_file(info):
 def file_identity(info):
     return info.st_dev,info.st_ino
 
+def cloud_only(p):
+    # macOS SF_DATALESS: opening a placeholder can block while holding the lock.
+    return sys.platform == 'darwin' and bool(getattr(p.lstat(), 'st_flags', 0) & 0x40000000)
+
 def read_safe(p):
     before=os.lstat(p)
     if indirect_file(before) or not stat.S_ISREG(before.st_mode): return None
@@ -110,7 +114,11 @@ def scan(root):
             if count>MAX_FILES: skipped['scan-limit']='file count exceeded'; return files,blobs,skipped
             if any(fnmatch.fnmatch(name.lower(),x.lower()) or fnmatch.fnmatch(rel,x) for x in patterns):
                 skipped[rel]='excluded'; continue
-            try: b=read_safe(p)
+            try:
+                if cloud_only(p):
+                    skipped[rel]='cloud-only; not captured'
+                    continue
+                b=read_safe(p)
             except (OSError,ValueError): skipped[rel]='unreadable/symlink'; continue
             if b is None: skipped[rel]='large/nonregular/unstable'; continue
             total+=len(b)
@@ -129,7 +137,17 @@ def manifests(s): return sorted((s/'snapshots').glob('*.json'))
 def prune_locked(s):
     paths=manifests(s)
     if not paths: return
+    # Do not hydrate or prune unavailable manifests.
+    if any(cloud_only(p) for p in paths): return
     protected={paths[0],paths[-1]}
+    # Keep the last real copy without presenting it as a current snapshot.
+    missing={k for k,v in load(paths[-1]).get('skipped',{}).items() if v=='cloud-only; not captured'}
+    for prior in reversed(paths[:-1]):
+        if not missing: break
+        found=missing.intersection(load(prior)['files'])
+        if found:
+            protected.add(prior)
+            missing.difference_update(found)
     for p in paths[1:-KEEP]:
         if p not in protected: p.unlink()
     def gc():
@@ -189,7 +207,7 @@ def status_report(root):
     for key in ['progress','tasks']:
         p=root/('PROGRESS.md' if key=='progress' else 'CONTINUITY_TASKS.md')
         try:
-            b=read_safe(p)
+            b=None if cloud_only(p) else read_safe(p)
             docs[key]=b.decode('utf-8',errors='replace')[:24000] if b is not None and not SECRET.search(b) else '(filtered)'
         except OSError: docs[key]='(missing)'
     return {'root':str(root),'enabled':bool(meta),'checkpoint':last.get('id'),'checkpoint_time':last.get('time'),'drift':drift,'filtered':skipped,'documents':docs,'git_status':git(root,'status','--short'),'git_diff_stat':git(root,'diff','--stat'),'git_staged_stat':git(root,'diff','--cached','--stat'),'git_head':git(root,'rev-parse','HEAD'),'warning':'Snapshot presence is not semantic completion. Inspect relevant files and diffs; never execute recorded commands without review.'}

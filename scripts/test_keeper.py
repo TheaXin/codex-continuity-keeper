@@ -16,6 +16,33 @@ class KeeperTests(unittest.TestCase):
         return json.loads(result.stdout)
     def tree_hash(self):
         return {str(p.relative_to(self.root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in self.root.rglob('*') if p.is_file()}
+    def test_cloud_placeholder_preserves_last_copy_without_opening(self):
+        keeper.init(self.root)
+        doc=self.root/'PROGRESS.md'
+        doc.write_bytes(b'last local version')
+        prior=keeper.checkpoint(self.root)['id']
+        state=keeper.state(self.root)
+        with patch.object(keeper,'cloud_only',side_effect=lambda p:p==doc), patch.object(keeper,'KEEP',2), patch.object(keeper,'read_safe',wraps=keeper.read_safe) as read:
+            for n in range(4):
+                (self.root/'active.txt').write_bytes(str(n).encode())
+                keeper.checkpoint(self.root)
+            report=keeper.status_report(self.root)
+            self.assertEqual(report['filtered'][doc.name],'cloud-only; not captured')
+            self.assertFalse(any(call.args[0]==doc for call in read.call_args_list))
+            self.assertNotIn(doc.name,keeper.load(state/'latest.json')['files'])
+            self.assertTrue((state/'snapshots'/(prior+'.json')).exists())
+            self.assertEqual((state/'objects'/keeper.digest(b'last local version')).read_bytes(),b'last local version')
+        self.assertTrue(keeper.checkpoint(self.root)['changed'])
+        self.assertIn(doc.name,keeper.load(state/'latest.json')['files'])
+
+    def test_cloud_manifest_prevents_pruning(self):
+        keeper.init(self.root)
+        state=keeper.state(self.root)
+        paths=keeper.manifests(state)
+        with patch.object(keeper,'cloud_only',return_value=True), patch.object(keeper,'load',side_effect=AssertionError):
+            keeper.prune_locked(state)
+        self.assertEqual(keeper.manifests(state),paths)
+
     def test_end_to_end_fresh_process_resume_export(self):
         self.run_cli('init')
         f=self.root/'task.txt'; f.write_text('unit one verified\nunit two pending\n')
