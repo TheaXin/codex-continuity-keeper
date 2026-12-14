@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Continuity Keeper 2.0. Python stdlib; local-only, no Git mutations."""
+"""Continuity Keeper 3.0. Python stdlib; local-only, no Git mutations."""
 import argparse, contextlib, fnmatch, hashlib, json, os, re, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -22,12 +22,17 @@ def stamp(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
 def digest(b): return hashlib.sha256(b).hexdigest()
 def encoded(o): return (json.dumps(o,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()
 def load(p,default=None):
-    try: return json.loads(p.read_text(encoding='utf-8'))
+    try:
+        if p.is_symlink() or cloud_only(p):
+            raise OSError('State unavailable or indirect; preserve last available files')
+        return json.loads(p.read_text(encoding='utf-8'))
     except FileNotFoundError: return default
 
 def atomic(p,b):
     if p.is_symlink(): raise ValueError('Refusing symlink: '+str(p))
     p.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if indirect_file(p.parent.lstat()):
+        raise ValueError('Refusing indirect parent directory')
     fd,n=tempfile.mkstemp(prefix='.tmp-',dir=p.parent)
     try:
         with os.fdopen(fd,'wb') as f: f.write(b); f.flush(); os.fsync(f.fileno())
@@ -55,6 +60,8 @@ def state(root):
 @contextlib.contextmanager
 def locked(s):
     s.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if indirect_file(s.lstat()):
+        raise ValueError('Refusing indirect lock directory')
     for p in [s/'lock',s/'objects',s/'snapshots']:
         if p.is_symlink(): raise ValueError('Unsafe state symlink')
     fd=os.open(s/'lock',os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0),0o600)
@@ -102,15 +109,20 @@ def read_safe(p):
         return b
     finally: os.close(fd)
 
-def scan(root):
+def scan(root, cache=None, metrics=None):
     root=Path(root).resolve()
     files={}; blobs={}; skipped={}; total=0; count=0
+    cache = cache if cache is not None else {}
+    metrics = metrics if metrics is not None else {}
+    metrics.update(candidates=0, files_read=0, bytes_read=0, reused=0)
+    next_cache = {}
     policy=load(state(root)/'policy.json',{})
     patterns=DENY+policy.get('exclude',[])
     for base,dirs,names in os.walk(root,followlinks=False):
         dirs[:]=sorted(d for d in dirs if d not in EXCLUDE and not (Path(base)/d).is_symlink() and not (Path(base)/d/STATE/'project.json').is_file())
         for name in sorted(names):
             p=Path(base)/name; rel=p.relative_to(root).as_posix(); count+=1
+            metrics["candidates"] = count
             if count>MAX_FILES: skipped['scan-limit']='file count exceeded'; return files,blobs,skipped
             if any(fnmatch.fnmatch(name.lower(),x.lower()) or fnmatch.fnmatch(rel,x) for x in patterns):
                 skipped[rel]='excluded'; continue
@@ -118,13 +130,30 @@ def scan(root):
                 if cloud_only(p):
                     skipped[rel]='cloud-only; not captured'
                     continue
+                info = p.lstat()
+                fingerprint = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode]
+                prior = cache.get(rel, {})
+                obj = state(root)/'objects'/prior.get('entry', {}).get('sha256', 'absent')
+                if prior.get('fingerprint') == fingerprint and re.fullmatch(r'[0-9a-f]{64}', prior.get('entry', {}).get('sha256', '')) and obj.is_file() and not obj.is_symlink() and not cloud_only(obj):
+                    total += info.st_size
+                    if total > MAX_SCAN:
+                        skipped['scan-limit'] = 'byte budget exceeded'
+                        return files, blobs, skipped
+                    files[rel] = prior['entry']
+                    next_cache[rel] = prior
+                    metrics['reused'] += 1
+                    continue
                 b=read_safe(p)
+                metrics['files_read'] += 1
+                metrics['bytes_read'] += len(b) if b is not None else 0
             except (OSError,ValueError): skipped[rel]='unreadable/symlink'; continue
             if b is None: skipped[rel]='large/nonregular/unstable'; continue
             total+=len(b)
             if total>MAX_SCAN: skipped['scan-limit']='byte budget exceeded'; return files,blobs,skipped
             if b'\0' in b or SECRET.search(b): skipped[rel]='binary/sensitive'; continue
             h=digest(b); files[rel]={'sha256':h,'mode':stat.S_IMODE(p.stat().st_mode)}; blobs[h]=b
+            next_cache[rel] = {'fingerprint': fingerprint, 'entry': files[rel]}
+    metrics['cache'] = next_cache
     return files,blobs,skipped
 
 def git(root,*args):
@@ -135,50 +164,63 @@ def git(root,*args):
 
 def manifests(s): return sorted((s/'snapshots').glob('*.json'))
 def prune_locked(s):
-    paths=manifests(s)
-    if not paths: return
-    # Do not hydrate or prune unavailable manifests.
-    if any(cloud_only(p) for p in paths): return
-    protected={paths[0],paths[-1]}
-    # Keep the last real copy without presenting it as a current snapshot.
-    missing={k for k,v in load(paths[-1]).get('skipped',{}).items() if v=='cloud-only; not captured'}
-    for prior in reversed(paths[:-1]):
-        if not missing: break
-        found=missing.intersection(load(prior)['files'])
-        if found:
-            protected.add(prior)
-            missing.difference_update(found)
-    for p in paths[1:-KEEP]:
-        if p not in protected: p.unlink()
-    def gc():
-        refs={v['sha256'] for p in manifests(s) for v in load(p)['files'].values()}
-        for p in (s/'objects').glob('*'):
-            if p.name not in refs: p.unlink()
-    gc()
-    for p in manifests(s):
-        if sum(x.stat().st_size for x in (s/'objects').glob('*'))<=BUDGET: break
-        if p not in protected: p.unlink(); gc()
+    from maintenance import retention_plan
+    plan = retention_plan(s)
+    if plan['blocked']:
+        return plan
+    for name in plan['remove_manifests']:
+        (s/'snapshots'/name).unlink()
+    for name in plan['remove_objects']:
+        (s/'objects'/name).unlink()
+    return plan
 
-def checkpoint(root,event='manual'):
+def checkpoint(root,event='manual', session=None):
     root=Path(root).resolve()
     s=state(root)
     if not (s/'project.json').is_file(): return {'enabled':False}
     with locked(s):
         meta=load(s/'project.json')
+        if event == 'PostToolUse':
+            recent = load(s/'automatic.json', {})
+            elapsed = time.time() - recent.get('time', 0)
+            if 0 <= elapsed < 2:
+                atomic(s/'pending.json', encoded({'event': event, 'time': time.time()}))
+                return {'changed': False, 'deferred': True, 'id': load(s/'latest.json', {}).get('id'),
+                        'metrics': {'candidates': 0, 'files_read': 0, 'bytes_read': 0}}
         if not isinstance(meta,dict) or meta.get('version')!=2: raise ValueError('invalid project metadata')
-        files,blobs,skipped=scan(root)
+        started = time.monotonic()
+        metrics = {}
+        cache = load(s/'file-index.json', {}).get('files', {}) if event != 'manual' else {}
+        files,blobs,skipped=scan(root, cache, metrics)
+        index = metrics.pop('cache', {})
+        metrics['seconds'] = round(time.monotonic() - started, 6)
         previous=load(s/'latest.json',{})
+        if event == 'PostToolUse':
+            atomic(s/'automatic.json', encoded({'time': time.time()}))
+        (s/'pending.json').unlink(missing_ok=True)
         signature=digest(encoded({'files':files,'skipped':skipped}))
-        if signature==previous.get('signature'): return {'changed':False,'id':previous['id']}
-        ident=str(time.time_ns())+'-'+signature[:10]
-        record={'version':2,'id':ident,'time':stamp(),'event':event,'root':str(root),'signature':signature,'files':files,'skipped':skipped}
+        # A matching manifest does not imply that its objects survived.
         for h,b in blobs.items():
             p=s/'objects'/h
-            if not p.exists(): atomic(p,b)
+            if not p.exists():
+                atomic(p,b)
+            elif p.is_symlink() or cloud_only(p) or read_safe(p) != b:
+                raise ValueError('Snapshot object unavailable or corrupt: '+h)
+        if signature==previous.get('signature'):
+            atomic(s/'file-index.json', encoded({'files': index}))
+            return {'changed':False,'id':previous['id'],'metrics':metrics}
+        ident=str(time.time_ns())+'-'+signature[:10]
+        record={'session':session,'metrics':metrics,'version':2,'id':ident,'time':stamp(),'event':event,'root':str(root),'signature':signature,'files':files,'skipped':skipped}
         atomic(s/'snapshots'/(ident+'.json'),encoded(record))
         atomic(s/'latest.json',encoded(record))
-        prune_locked(s)
-        return {'changed':True,'id':ident,'files':len(files),'skipped':len(skipped)}
+        atomic(s/'file-index.json', encoded({'files': index}))
+        from coordination import record_changes
+        conflict = record_changes(root, session, previous, record)
+        retention = load(s/'retention-check.json', {})
+        if event == 'manual' or time.time()-retention.get('time', 0) >= 60:
+            prune_locked(s)
+            atomic(s/'retention-check.json', encoded({'time': time.time()}))
+        return {'changed':True,'id':ident,'files':len(files),'skipped':len(skipped),'metrics':metrics,'conflicts':conflict}
 
 def init(root):
     root=Path(root).resolve()
@@ -255,10 +297,17 @@ def hook(payload):
     if event not in {'SessionStart','UserPromptSubmit'} and read_only_request(payload): return {}
     if event=='UserPromptSubmit' and prompt=='只看进度':
         return {'hookSpecificOutput':{'hookEventName':event,'additionalContext':'用户只看进度：只读读取 PROGRESS.md、CONTINUITY_TASKS.md、实际文件与 Git 差异，按已完成、正在进行、未完成、阻碍、下一步汇报；不要修改或初始化任何文件。'}}
-    result=checkpoint(root,event)
+    from coordination import schedule, completed
+    capture, generation = schedule(root, payload)
+    if not capture:
+        return {}
+    result=checkpoint(root,event,session=payload.get('session_id'))
+    completed(root, payload, generation)
     quota_context=''
     if event in {'SessionStart','UserPromptSubmit','PostToolUse'}:
-        if quota_override(root, payload, event, prompt):
+        if (Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')/'continuity-quota-paused').exists():
+            pass
+        elif quota_override(root, payload, event, prompt):
             if event in {'SessionStart','UserPromptSubmit'}:
                 quota_context = ('LOCAL_QUOTA_OVERRIDE: The user suspended local quota handoffs in this conversation. '
                                  'Continue authorized work and checkpoints. Earlier LOW_QUOTA_HANDOFF notices do not apply. '
@@ -270,12 +319,15 @@ def hook(payload):
         return {'hookSpecificOutput':{'hookEventName':event,'additionalContext':context}}
     if quota_context:
         return {'hookSpecificOutput':{'hookEventName':event,'additionalContext':quota_context}}
+    if result.get('conflicts'):
+        return {'systemMessage': 'Continuity Keeper observed overlapping session changes in '+', '.join(result['conflicts'][:8])+'. Review diffs and use session-scoped progress records.'}
     return {}
 
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--root',default=os.getcwd())
     sub=ap.add_subparsers(dest='cmd',required=True)
-    for c in ['init','checkpoint','status','list','prune','hook']: sub.add_parser(c)
+    for c in ['init','status','list','prune','hook']: sub.add_parser(c)
+    cp=sub.add_parser('checkpoint'); cp.add_argument('--incremental',action='store_true')
     q=sub.add_parser('quota'); q.add_argument('--refresh',action='store_true')
     sub.add_parser('quota-record')
     ex=sub.add_parser('export'); ex.add_argument('id'); ex.add_argument('destination')
@@ -283,7 +335,8 @@ def main():
     if args.cmd=='hook':
         try: print(json.dumps(hook(json.load(sys.stdin)),ensure_ascii=False))
         except Exception as e:
-            print(json.dumps({'systemMessage':'Continuity Keeper checkpoint failed: '+type(e).__name__+'. Disk files remain; retry manual checkpoint.'}))
+            from coordination import failure_notice
+            print(json.dumps(failure_notice(root,e)))
         return
     if args.cmd=='quota':
         from quota import check
@@ -293,7 +346,7 @@ def main():
         if not (state(root)/'project.json').is_file(): raise ValueError('Initialize the project first')
         out=observe(root,json.load(sys.stdin),source='model-recorded-official-tool')
     elif args.cmd=='init': out=init(root)
-    elif args.cmd=='checkpoint': out=checkpoint(root)
+    elif args.cmd=='checkpoint': out=checkpoint(root, 'unit' if args.incremental else 'manual')
     elif args.cmd=='status': out=status_report(root)
     elif args.cmd=='list': out=[{'id':p.stem,'time':load(p)['time']} for p in manifests(state(root))]
     elif args.cmd=='export': out=export(root,args.id,args.destination)

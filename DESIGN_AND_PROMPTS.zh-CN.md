@@ -1,3 +1,5 @@
+> 本文保留 2.x 设计与提示词历史。3.0 的当前行为和替代决定见 docs/V3.md。
+
 # Codex Continuity Keeper：参考项目与提示词合集
 
 本文件汇总开发 Codex Continuity Keeper 时参考的公开项目、设计取舍，以及可复用的构建和运行提示词，可作为开源仓库的设计说明与致谢文档。

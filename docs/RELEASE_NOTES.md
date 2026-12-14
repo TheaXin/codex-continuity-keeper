@@ -1,13 +1,9 @@
-## Continuity Keeper 2.4.2
+# Continuity Keeper 3.0.0
 
-On macOS, checkpoint scans now skip iCloud files that have not been downloaded. This avoids waiting for a download while holding the checkpoint lock.
+为 Codex Plus 长任务加入增量快照、按会话隔离的进度、重叠修改提示和只读项目总览。可按明确授权从 GitHub 固定提交读取项目进度，不自动上传。
 
-- Skipped files appear as `cloud-only; not captured`. Their current contents are not in the new checkpoint.
-- The last captured copy of each placeholder is protected during snapshot pruning. If a snapshot manifest is offline, pruning is deferred.
-- To capture the current contents, download the file in Finder and run another checkpoint.
+兼容 2.x 快照，保留全局暂停设置。修复清单未变时漏补缺失备份的问题。两秒合并窗口内的变更可能尚未入快照，请在关键节点手动保存。
 
-## 中文说明
+下载下方 codex-continuity-keeper-3.0.0.zip、SHA256SUMS.txt 和 release-manifest.json。
 
-本次修复了 macOS 上 iCloud 占位文件可能导致检查点超时的问题。未下载的文件会标为「仅在云端，本次未保存」。清理旧快照时会保留这些文件最近一次已保存的副本。若快照清单未下载，会暂缓清理。
-
-如需备份文件的最新内容，请先在访达下载文件，再保存一次检查点。
+[安装验收](https://github.com/TheaXin/codex-continuity-keeper/blob/v3.0.0/docs/INSTALL_ACCEPTANCE.md) · [迁移与回滚](https://github.com/TheaXin/codex-continuity-keeper/blob/v3.0.0/docs/V3.md)

@@ -10,6 +10,8 @@ def data(a=0,b=None,reset=None):
 class QuotaTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name).resolve();keeper.init(self.root)
+        self.env = patch.dict(__import__('os').environ, {'CODEX_HOME': str(self.root/'isolated-home')})
+        self.env.start(); self.addCleanup(self.env.stop)
     def tearDown(self):self.temp.cleanup()
     def test_unknown_notice_throttled_low_never_suppressed(self):
         unknown={'status':'unknown','low':False}

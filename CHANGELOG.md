@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0
+
+- 增量文件检查、写入合并、按对话隔离的语义进度与冲突检测。
+- 按需只读总览、固定提交的 GitHub 接续、保留预览与安装回滚。
+- 保留 2.x 快照格式和云端占位保护。
+
 ## 2.4.2
 
 - Skip macOS cloud-only placeholders during checkpoint scans and preserve the last captured versions during pruning.

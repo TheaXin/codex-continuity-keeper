@@ -1,4 +1,6 @@
-# 从公开 Release 到安装验收
+# 安装验收
+
+请使用同一版本的三个发布附件。
 
 验收分为两个层次，避免把“离线脚本通过”当作真实账户和 Hooks 已启用。
 
@@ -11,7 +13,7 @@
 
 ```bash
 # macOS：比较输出与 SHA256SUMS.txt 的 ZIP 行
-shasum -a 256 codex-continuity-keeper-2.4.2.zip
+shasum -a 256 codex-continuity-keeper-3.0.0.zip
 # Linux：同时检查 ZIP 和 manifest
 sha256sum -c SHA256SUMS.txt
 ```
@@ -19,7 +21,7 @@ sha256sum -c SHA256SUMS.txt
 Windows PowerShell：
 
 ```powershell
-Get-FileHash .\codex-continuity-keeper-2.4.2.zip -Algorithm SHA256
+Get-FileHash .\codex-continuity-keeper-3.0.0.zip -Algorithm SHA256
 ```
 
 校验文件应来自同一 Release。校验提供完整性检查，不等于独立签名认证。
@@ -27,7 +29,7 @@ Get-FileHash .\codex-continuity-keeper-2.4.2.zip -Algorithm SHA256
 3. 解压，在版本目录打开终端，审阅源码，再逐文件验证：
 
 ```bash
-python3 scripts/verify_release.py ../codex-continuity-keeper-2.4.2.zip --manifest ../release-manifest.json
+python3 scripts/verify_release.py ../codex-continuity-keeper-3.0.0.zip --manifest ../release-manifest.json
 ```
 
 Windows 用 `py -3 -X utf8` 替换 `python3`；按实际下载位置调整路径。

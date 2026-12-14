@@ -30,7 +30,7 @@ def _run(source,base,retained):
     assert (home/'AGENTS.md').read_text(encoding='utf-8').startswith('Acceptance fixture: preserve this rule.')
     passed('isolated_install','Installed source hashes match; quota.py included; existing config/rule preserved')
     def cli(*args,input_data=None):
-        r=subprocess.run([sys.executable,'-X','utf8',str(keeper),'--root',str(project),*args],input=json.dumps(input_data) if input_data is not None else None,capture_output=True,text=True,encoding='utf-8',timeout=30,env={**os.environ,'PYTHONUTF8':'1'})
+        r=subprocess.run([sys.executable,'-X','utf8',str(keeper),'--root',str(project),*args],input=json.dumps(input_data) if input_data is not None else None,capture_output=True,text=True,encoding='utf-8',timeout=30,env={**os.environ,'PYTHONUTF8':'1','CODEX_HOME':str(home)})
         if r.returncode:raise RuntimeError('Installed CLI failed: '+r.stderr[-1000:])
         return json.loads(r.stdout)
     initial=cli('init');assert initial['changed']
