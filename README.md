@@ -4,7 +4,7 @@
 
 面向 **Codex Plus 用户**，提供本地任务断点与额度收尾。
 
-当前版本：**2.4.1**。包含完整 Skill、文件快照脚本、额度守卫、安装器、部署自检、升级与卸载工具、测试，以及参考项目和提示词。
+当前版本：**2.4.2**。包含完整 Skill、文件快照脚本、额度守卫、安装器、部署自检、升级与卸载工具、测试，以及参考项目和提示词。
 
 - **继续**：先核对磁盘文件和 Git 差异，汇报进度，再继续原任务。
 - **只看进度**：仅查询，不修改文件、不继续实现。
@@ -457,7 +457,7 @@ DESIGN_AND_PROMPTS.zh-CN.md      # 参考项目与完整提示词合集
 
 ```bash
 python3 scripts/build_release.py --output ../ck-release-package
-python3 scripts/verify_release.py ../ck-release-package/codex-continuity-keeper-2.4.1.zip --manifest ../ck-release-package/release-manifest.json
+python3 scripts/verify_release.py ../ck-release-package/codex-continuity-keeper-2.4.2.zip --manifest ../ck-release-package/release-manifest.json
 ```
 
 输出目录必须是新路径，重复构建换目录名。同样的源文件字节以固定 ZIP 时间戳和顺序生成相同压缩包。构建器采用文件白名单，排除本地账户、工作区和运行状态。SHA-256 只证明与所选校验清单一致，不代替对发布者和源码的审阅。

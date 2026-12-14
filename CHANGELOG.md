@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.2
+
+- Skip macOS cloud-only placeholders during checkpoint scans and preserve the last captured versions during pruning.
+
 ## 2.4.1
 
 - Pause or restore local quota handoffs for the current conversation while keeping checkpoints active.
